@@ -1,0 +1,61 @@
+[?25l[?2004h╭─────────────────────────────────────────╮
+│ ⣽  POST http://localhost:8091/api/login │
+╰┬────────────────────────────────────────╯
+ ├─  *  Saving `jwtToken` from `.token`
+[0D[2K[1A[2K[1A[2K[1A[2K[1A[0D[2K╭─────────────────────────────────────────╮
+│ ?  POST http://localhost:8091/api/login │
+╰┬────────────────────────────────────────╯
+ ├─  ?  Expecting status code: 200
+ ├─  *  Saving `jwtToken` from `.token`
+╭─────────────────────────────────────────╮
+│ ?  GET http://localhost:8091/api/videos │
+╰┬────────────────────────────────────────╯
+ ├─  ?  Expecting status code: 200
+ ├─  ?  Expecting JSON at .[0].thumbnail_url contains /assets/
+[0D[2K[1A[2K[1A[2K[1A[2K[1A[2K[1A[2K[1A[2K[1A[2K[1A[2K[1A[2K[1A[0D[2K [0D[2K[?2004l[?25h[?1002l[?1003l[?1006l╭─────────────────────────────────────────╮
+│ ✓  POST http://localhost:8091/api/login │
+╰┬────────────────────────────────────────╯
+ ├─  ✓  Expecting status code: 200
+ ├─  *  Saving `jwtToken` from `.token`
+  Response Status Code: 200
+  Response Body: 
+{
+  "created_at": "2025-11-16T18:09:50Z",
+  "email": "admin@tubely.com",
+  "id": "e71092b0-4091-4b2e-b0af-f7e568a9c593",
+  "password": "$argon2id$v=19$m=65536,t=1,p=16$q6HlSzy25eV1fhNxFcfTIA$t/aWMgy1wb+FBH2DYBXTzStp0yk5GRx4JDGr/QHP4Lw",
+  "refresh_token": "23ef08c2b438809849ccef163b2f740dea5004a62622f4d5e87496a400f6dbe6",
+  "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJ0dWJlbHktYWNjZXNzIiwic3ViIjoiZTcxMDkyYjAtNDA5MS00YjJlLWIwYWYtZjdlNTY4YTljNTkzIiwiZXhwIjoxNzY1OTYxOTg1LCJpYXQiOjE3NjMzNjk5ODV9.sAPHVmkwRaDWYAApK0YT8tck0uIA9NrkuLTRiHk0-3g",
+  "updated_at": "2025-11-16T18:09:50Z"
+}
+  Variables available: 
+   - jwtToken: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJ0dWJlbHktYWNjZXNzIiwic3ViIjoiZTcxMDkyYjAtNDA5MS00YjJlLWIwYWYtZjdlNTY4YTljNTkzIiwiZXhwIjoxNzY1OTYxOTg1LCJpYXQiOjE3NjMzNjk5ODV9.sAPHVmkwRaDWYAApK0YT8tck0uIA9NrkuLTRiHk0-3g
+
+╭─────────────────────────────────────────╮
+│ ✓  GET http://localhost:8091/api/videos │
+╰┬────────────────────────────────────────╯
+ ├─  ✓  Expecting status code: 200
+ ├─  ✓  Expecting JSON at .[0].thumbnail_url contains /assets/
+  Response Status Code: 200
+  Response Body: 
+[
+  {
+    "created_at": "2025-11-16T18:11:17Z",
+    "description": "A short film about the many faces of Boots",
+    "id": "27f9f2a1-47ee-4b03-8f50-220e9b017083",
+    "thumbnail_url": "http://localhost:8091/assets/27f9f2a1-47ee-4b03-8f50-220e9b017083.png",
+    "title": "Boots, an Emote Story",
+    "updated_at": "2025-11-16T18:11:17Z",
+    "user_id": "e71092b0-4091-4b2e-b0af-f7e568a9c593",
+    "video_url": null
+  }
+]
+  Variables available: 
+   - jwtToken: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJ0dWJlbHktYWNjZXNzIiwic3ViIjoiZTcxMDkyYjAtNDA5MS00YjJlLWIwYWYtZjdlNTY4YTljNTkzIiwiZXhwIjoxNzY1OTYxOTg1LCJpYXQiOjE3NjMzNjk5ODV9.sAPHVmkwRaDWYAApK0YT8tck0uIA9NrkuLTRiHk0-3g
+
+
+
+All tests passed! 🎉
+
+Return to your browser to continue with the next lesson.
+

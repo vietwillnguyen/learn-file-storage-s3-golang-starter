@@ -1,11 +1,13 @@
 package main
 
 import (
-	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
 
 	"github.com/bootdotdev/learn-file-storage-s3-golang-starter/internal/auth"
 	"github.com/google/uuid"
@@ -34,7 +36,7 @@ func (cfg *apiConfig) handlerUploadThumbnail(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	fmt.Println("uploading thumbnail for video", videoID, "by user", userID)
+	fmt.Println("Upload thumbnail for video", videoID, "by user", userID)
 
 	// Implement Upload
 
@@ -50,10 +52,15 @@ func (cfg *apiConfig) handlerUploadThumbnail(w http.ResponseWriter, r *http.Requ
 	}
 	defer file.Close()
 
-	contentType := header.Header.Get("Content-Type")
-	thumbnailDataBytes, err := io.ReadAll(file)
+	mediatype, params, err := mime.ParseMediaType(header.Header.Get("Content-Type"))
 	if err != nil {
-		respondWithError(w, http.StatusInternalServerError, "Unable to read content", err)
+		respondWithError(w, http.StatusBadRequest, "Servers accepts .jpeg or .png files", err)
+		return
+	}
+	fmt.Println("mediatype: ", mediatype)
+	fmt.Println("params: ", params)
+	if !(mediatype == "image/jpeg" || mediatype == "image/png") {
+		respondWithError(w, http.StatusBadRequest, "Servers accepts .jpeg or .png files", err)
 		return
 	}
 
@@ -67,22 +74,35 @@ func (cfg *apiConfig) handlerUploadThumbnail(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	// Store thumbnail in the database. SQLite
-	encoded := base64.StdEncoding.EncodeToString(thumbnailDataBytes)
-	dataUrl := fmt.Sprintf("data:%s;base64,%s", contentType, encoded)
-	video.ThumbnailURL = &dataUrl
-	cfg.db.UpdateVideo(video)
+	// Create thumbnail URL.
+	port := 8091
+	fileExtension := strings.Split(mediatype, "/")[1]
+	thumbnailUrl := fmt.Sprintf("http://localhost:%d/assets/%s.%s", port, videoID, fileExtension)
+	fmt.Printf("Thumbnail URL: %s\n", thumbnailUrl)
+	video.ThumbnailURL = &thumbnailUrl
+	fileName := fmt.Sprintf("%s.%s", videoID, fileExtension)
+	thumbnailFilepath := filepath.Join(cfg.assetsRoot, fileName)
+	fmt.Printf("Saving thumbnail to: %s\n", thumbnailFilepath)
+	// Create thumbnail file
+	osFile, err := os.Create(thumbnailFilepath)
 	if err != nil {
-		respondWithError(w, http.StatusInternalServerError, "Unable to update video", err)
+		respondWithError(w, http.StatusInternalServerError, "error on create file", err)
 		return
 	}
-
-	videoDataBytes, err := json.Marshal(video)
+	// Write to disk
+	numBytesWritten, err := io.Copy(osFile, file)
 	if err != nil {
-		respondWithError(w, http.StatusInternalServerError, "Unable to encode video", err)
+		respondWithError(w, http.StatusInternalServerError, "error on save to disk", err)
 		return
 	}
-	fmt.Println(string(videoDataBytes))
-
-	respondWithJSON(w, http.StatusOK, videoDataBytes)
+	fmt.Printf("File: %s, Bytes written: %d\n", thumbnailFilepath, numBytesWritten)
+	fmt.Println("Video Data: ")
+	fmt.Printf("%+v\n", video)
+	// Update DB.
+	err = cfg.db.UpdateVideo(video)
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "error on update video", err)
+		return
+	}
+	respondWithJSON(w, http.StatusOK, video)
 }
