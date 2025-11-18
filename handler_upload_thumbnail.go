@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/rand"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"mime"
@@ -24,6 +26,12 @@ func (cfg *apiConfig) handlerUploadThumbnail(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	var byteSlice [32]byte
+	rand.Read(byteSlice[:])
+	fmt.Println("byteSlice (raw):", byteSlice)
+	randomEncodedURL := base64.RawURLEncoding.EncodeToString(byteSlice[:])
+	fmt.Println("byteSlice (encoded):", randomEncodedURL)
+
 	token, err := auth.GetBearerToken(r.Header)
 	if err != nil {
 		respondWithError(w, http.StatusUnauthorized, "Couldn't find JWT", err)
@@ -41,7 +49,8 @@ func (cfg *apiConfig) handlerUploadThumbnail(w http.ResponseWriter, r *http.Requ
 	// Implement Upload
 
 	// Set a const maxMemory to 10MB.
-	const maxMemory = 10 * 1024 * 1024
+	// const maxMemory = 10 * 1024 * 1024
+	const maxMemory = 10 << 20
 	r.ParseMultipartForm(maxMemory)
 
 	// "thumbnail" should match the HTML form input name
@@ -77,10 +86,10 @@ func (cfg *apiConfig) handlerUploadThumbnail(w http.ResponseWriter, r *http.Requ
 	// Create thumbnail URL.
 	port := 8091
 	fileExtension := strings.Split(mediatype, "/")[1]
-	thumbnailUrl := fmt.Sprintf("http://localhost:%d/assets/%s.%s", port, videoID, fileExtension)
+	thumbnailUrl := fmt.Sprintf("http://localhost:%d/assets/%s.%s", port, randomEncodedURL, fileExtension)
 	fmt.Printf("Thumbnail URL: %s\n", thumbnailUrl)
 	video.ThumbnailURL = &thumbnailUrl
-	fileName := fmt.Sprintf("%s.%s", videoID, fileExtension)
+	fileName := fmt.Sprintf("%s.%s", randomEncodedURL, fileExtension)
 	thumbnailFilepath := filepath.Join(cfg.assetsRoot, fileName)
 	fmt.Printf("Saving thumbnail to: %s\n", thumbnailFilepath)
 	// Create thumbnail file
