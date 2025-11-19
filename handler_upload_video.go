@@ -1,253 +1,248 @@
 package main
 
 import (
-	"crypto/rand"
-	"encoding/base64"
+	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
-	"log"
-	"math"
 	"mime"
 	"net/http"
 	"os"
 	"os/exec"
+	"path"
 	"strings"
+	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/bootdotdev/learn-file-storage-s3-golang-starter/internal/auth"
+	"github.com/bootdotdev/learn-file-storage-s3-golang-starter/internal/database"
 	"github.com/google/uuid"
 )
 
-type FFProbeOutput struct {
-	Streams []FFProbeStream `json:"streams"`
-}
-
-type FFProbeStream struct {
-	Index         int    `json:"index"`
-	CodecType     string `json:"codec_type"`
-	Width         int    `json:"width,omitempty"`
-	Height        int    `json:"height,omitempty"`
-	SampleAspect  string `json:"sample_aspect_ratio,omitempty"`
-	DisplayAspect string `json:"display_aspect_ratio,omitempty"`
-	AvgFrameRate  string `json:"avg_frame_rate,omitempty"` // e.g. "30/1"
-	RFrameRate    string `json:"r_frame_rate,omitempty"`
-}
-
-// takes a file path as input and creates and returns a new path to a file with "fast start" encoding.
-// It should:
-// 1. Create a new string for the output file path. I just appended
-// 	  .processing to the input file (which should be the path to the temp file on disk)
-// 2. Create a new exec.Cmd using exec.Command
-//    The command is ffmpeg and the arguments are -i, the input file path, -c,
-//    copy, -movflags, faststart, -f, mp4 and the output file path.
-
-// Better function that returns a clearer filename
-func processVideoForFastStart(filePath string) (string, error) {
-	outputPath := filePath + ".mp4" // Clear that it's the final MP4
-
-	cmd := exec.Command(
-		"ffmpeg",
-		"-y",
-		"-i", filePath,
-		"-c", "copy",
-		"-movflags", "faststart",
-		"-f", "mp4",
-		outputPath,
-	)
-
-	log.Println("exec command:", cmd.String())
-
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		log.Printf("ffmpeg output: %s", string(out))
-		return "", fmt.Errorf("ffmpeg error: %w", err)
-	}
-
-	return outputPath, nil
-}
-func getVideoAspectRatio(filePath string) (string, error) {
-	cmd := exec.Command(
-		"ffprobe",
-		"-v", "error",
-		"-print_format", "json",
-		"-show_streams",
-		filePath,
-	)
-	log.Println("exec command: ", cmd)
-
-	out, err := cmd.Output()
-	if err != nil {
-		return "", fmt.Errorf("ffmpeg error: %w", err)
-	}
-	log.Println("getVideoAspectRatio: command output: ", out)
-
-	var ffprobleOut FFProbeOutput
-	err = json.Unmarshal(out, &ffprobleOut)
-	if err != nil {
-		return "", fmt.Errorf("unmarshal error: %w", err)
-	}
-
-	ratio := "other" // 16:9, 9:16
-	w := float64(ffprobleOut.Streams[0].Width)
-	h := float64(ffprobleOut.Streams[0].Height)
-	actual := w / h
-	ratioHorizontal := 16.0 / 9.0
-	ratioVertical := 9.0 / 16.0
-	tolerance := 0.03 // ~3%, tweak as needed
-
-	d1 := math.Abs(actual - ratioHorizontal)
-	d2 := math.Abs(actual - ratioVertical)
-
-	if d1 <= tolerance {
-		return "16:9", nil
-	}
-	if d2 <= tolerance {
-		return "9:16", nil
-	}
-
-	return ratio, nil
-}
-
-func aspectRatioToKeyPrefix(aspectRatio string) string {
-	switch aspectRatio {
-	case "16:9":
-		return "landscape"
-	case "9:16":
-		return "portrait"
-	default:
-		return "other"
-	}
-}
-
 func (cfg *apiConfig) handlerUploadVideo(w http.ResponseWriter, r *http.Request) {
-	// Handle Auth
-	token, err := auth.GetBearerToken(r.Header)
-	if err != nil {
-		respondWithError(w, http.StatusUnauthorized, "Couldn't find JWT", err)
-		return
-	}
-	userID, err := auth.ValidateJWT(token, cfg.jwtSecret)
-	if err != nil {
-		respondWithError(w, http.StatusUnauthorized, "Couldn't validate JWT", err)
-		return
-	}
-	// Get current videoID
+	const uploadLimit = 1 << 30
+	r.Body = http.MaxBytesReader(w, r.Body, uploadLimit)
+
 	videoIDString := r.PathValue("videoID")
 	videoID, err := uuid.Parse(videoIDString)
 	if err != nil {
 		respondWithError(w, http.StatusBadRequest, "Invalid ID", err)
 		return
 	}
-	// Get video
+
+	token, err := auth.GetBearerToken(r.Header)
+	if err != nil {
+		respondWithError(w, http.StatusUnauthorized, "Couldn't find JWT", err)
+		return
+	}
+
+	userID, err := auth.ValidateJWT(token, cfg.jwtSecret)
+	if err != nil {
+		respondWithError(w, http.StatusUnauthorized, "Couldn't validate JWT", err)
+		return
+	}
+
 	video, err := cfg.db.GetVideo(videoID)
 	if err != nil {
-		respondWithError(w, http.StatusInternalServerError, "Unable to get video", err)
+		respondWithError(w, http.StatusInternalServerError, "Couldn't find video", err)
 		return
 	}
 	if video.UserID != userID {
-		respondWithError(w, http.StatusUnauthorized, "User not video owner", err)
+		respondWithError(w, http.StatusUnauthorized, "Not authorized to update this video", nil)
 		return
 	}
 
-	log.Println("Upload video", videoID, "by user", userID)
-
-	const maxMemory = 10 << 30 // 1GB
-	r.Body = http.MaxBytesReader(w, r.Body, maxMemory)
-
-	// "video" should match the HTML form input name
-	videoFile, header, err := r.FormFile("video")
+	file, handler, err := r.FormFile("video")
 	if err != nil {
-		respondWithError(w, http.StatusBadRequest, "Unable to parse form videoFile", err)
+		respondWithError(w, http.StatusBadRequest, "Unable to parse form file", err)
 		return
 	}
-	defer videoFile.Close()
+	defer file.Close()
 
-	// Validate media type.
-	mediatype, params, err := mime.ParseMediaType(header.Header.Get("Content-Type"))
+	mediaType, _, err := mime.ParseMediaType(handler.Header.Get("Content-Type"))
 	if err != nil {
-		respondWithError(w, http.StatusBadRequest, "Servers accepts .jpeg or .png files", err)
+		respondWithError(w, http.StatusBadRequest, "Invalid Content-Type", err)
 		return
 	}
-	log.Println("mediatype: ", mediatype)
-	log.Println("params: ", params)
-	if !(mediatype == "video/mp4") {
-		respondWithError(w, http.StatusBadRequest, "Servers accepts .mp4 files", err)
-		return
-	}
-	// Save uploaded file to temporary file on disk
-	tempFile, err := os.CreateTemp("", "tubely-upload.mp4-")
-	if err != nil {
-		respondWithError(w, http.StatusInternalServerError, "Unable to write to disk", err)
+	if mediaType != "video/mp4" {
+		respondWithError(w, http.StatusBadRequest, "Invalid file type, only MP4 is allowed", nil)
 		return
 	}
 
+	tempFile, err := os.CreateTemp("", "tubely-upload.mp4")
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "Could not create temp file", err)
+		return
+	}
 	defer os.Remove(tempFile.Name())
 	defer tempFile.Close()
 
-	numBytesWritten, err := io.Copy(tempFile, videoFile)
-	if err != nil {
-		respondWithError(w, http.StatusInternalServerError, "Unable to write to disk", err)
+	if _, err := io.Copy(tempFile, file); err != nil {
+		respondWithError(w, http.StatusInternalServerError, "Could not write file to disk", err)
 		return
 	}
-	// Get Video Aspect Ratio
-	log.Printf("File: %s, Bytes written: %d\n", tempFile.Name(), numBytesWritten)
+
+	_, err = tempFile.Seek(0, io.SeekStart)
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "Could not reset file pointer", err)
+		return
+	}
+
+	directory := ""
 	aspectRatio, err := getVideoAspectRatio(tempFile.Name())
 	if err != nil {
-		respondWithError(w, http.StatusInternalServerError, "Unable to get aspect ratio", err)
+		respondWithError(w, http.StatusInternalServerError, "Error determining aspect ratio", err)
 		return
 	}
-	log.Println("Video Aspect Ratio: ", aspectRatio)
-	log.Println("Video Data: ")
-	log.Printf("%+v\n", video)
+	switch aspectRatio {
+	case "16:9":
+		directory = "landscape"
+	case "9:16":
+		directory = "portrait"
+	default:
+		directory = "other"
+	}
 
-	processedVideo, err := processVideoForFastStart(tempFile.Name())
+	key := getAssetPath(mediaType) // only deal with MP4
+	key = path.Join(directory, key)
+
+	processedFilePath, err := processVideoForFastStart(tempFile.Name())
 	if err != nil {
-		respondWithError(w, http.StatusInternalServerError, "Unable to process video for fast start", err)
+		respondWithError(w, http.StatusInternalServerError, "Error processing video", err)
 		return
 	}
-	defer os.Remove(processedVideo) // Remove the processed file, not a concatenated string
-	log.Println("processedVideo: ", processedVideo)
+	defer os.Remove(processedFilePath)
 
-	// Open the PROCESSED file for upload
-	processedFile, err := os.Open(processedVideo)
+	processedFile, err := os.Open(processedFilePath)
 	if err != nil {
-		respondWithError(w, http.StatusInternalServerError, "Failed to open processed video", err)
+		respondWithError(w, http.StatusInternalServerError, "Could not open processed file", err)
 		return
 	}
 	defer processedFile.Close()
 
-	// random name
-	var randomBytes [32]byte
-	if _, err := rand.Read(randomBytes[:]); err != nil {
-		respondWithError(w, http.StatusInternalServerError, "Failed to generate filename", err)
-		return
-	}
-	ext := strings.Split(mediatype, "/")[1]
-	key := aspectRatioToKeyPrefix(aspectRatio) + "/" + base64.RawURLEncoding.EncodeToString(randomBytes[:]) + "." + ext
-
-	// upload
-	putObjOut, err := cfg.s3Client.PutObject(r.Context(), &s3.PutObjectInput{
-		Bucket:      &cfg.s3Bucket,
-		Key:         &key,
+	_, err = cfg.s3Client.PutObject(r.Context(), &s3.PutObjectInput{
+		Bucket:      aws.String(cfg.s3Bucket),
+		Key:         aws.String(key),
 		Body:        processedFile,
-		ContentType: &mediatype,
+		ContentType: aws.String(mediaType),
 	})
 	if err != nil {
-		respondWithError(w, http.StatusInternalServerError, "Unable to upload", err)
+		respondWithError(w, http.StatusInternalServerError, "Error uploading file to S3", err)
 		return
 	}
-	// log.Println("putObjOut: ", (putObjOut))
 
-	// save URL
-	videoURL := fmt.Sprintf("https://%s.s3.%s.amazonaws.com/%s", cfg.s3Bucket, cfg.s3Region, key)
-	video.VideoURL = &videoURL
-
-	// update video in DB
+	url := fmt.Sprintf("%s,%s", cfg.s3Bucket, key)
+	video.VideoURL = &url
 	err = cfg.db.UpdateVideo(video)
 	if err != nil {
-		respondWithError(w, http.StatusInternalServerError, "error on update video", err)
+		respondWithError(w, http.StatusInternalServerError, "Couldn't update video", err)
 		return
 	}
+
+	video, err = cfg.dbVideoToSignedVideo(video)
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "Couldn't generate presigned URL", err)
+		return
+	}
+
 	respondWithJSON(w, http.StatusOK, video)
+}
+
+func getVideoAspectRatio(filePath string) (string, error) {
+	cmd := exec.Command("ffprobe",
+		"-v", "error",
+		"-print_format", "json",
+		"-show_streams",
+		filePath,
+	)
+
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("ffprobe error: %v", err)
+	}
+
+	var output struct {
+		Streams []struct {
+			Width  int `json:"width"`
+			Height int `json:"height"`
+		} `json:"streams"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &output); err != nil {
+		return "", fmt.Errorf("could not parse ffprobe output: %v", err)
+	}
+
+	if len(output.Streams) == 0 {
+		return "", errors.New("no video streams found")
+	}
+
+	width := output.Streams[0].Width
+	height := output.Streams[0].Height
+
+	if width == 16*height/9 {
+		return "16:9", nil
+	} else if height == 16*width/9 {
+		return "9:16", nil
+	}
+	return "other", nil
+}
+
+func processVideoForFastStart(inputFilePath string) (string, error) {
+	processedFilePath := fmt.Sprintf("%s.processing", inputFilePath)
+
+	cmd := exec.Command("ffmpeg", "-i", inputFilePath, "-movflags", "faststart", "-codec", "copy", "-f", "mp4", processedFilePath)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("error processing video: %s, %v", stderr.String(), err)
+	}
+
+	fileInfo, err := os.Stat(processedFilePath)
+	if err != nil {
+		return "", fmt.Errorf("could not stat processed file: %v", err)
+	}
+	if fileInfo.Size() == 0 {
+		return "", fmt.Errorf("processed file is empty")
+	}
+
+	return processedFilePath, nil
+}
+
+func (cfg *apiConfig) dbVideoToSignedVideo(video database.Video) (database.Video, error) {
+	if video.VideoURL == nil {
+		return video, nil
+	}
+	parts := strings.Split(*video.VideoURL, ",")
+	if len(parts) < 2 {
+		return video, nil
+	}
+	bucket := parts[0]
+	key := parts[1]
+	presigned, err := generatePresignedURL(cfg.s3Client, bucket, key, 5*time.Minute)
+	if err != nil {
+		return video, err
+	}
+	video.VideoURL = &presigned
+	return video, nil
+}
+
+func generatePresignedURL(s3Client *s3.Client, bucket, key string, expireTime time.Duration) (string, error) {
+	presignClient := s3.NewPresignClient(s3Client)
+	presignedUrl, err := presignClient.PresignGetObject(context.TODO(), &s3.GetObjectInput{
+		Bucket: aws.String(bucket),
+		Key:    aws.String(key),
+	}, s3.WithPresignExpires(expireTime))
+	if err != nil {
+		return "", fmt.Errorf("failed to generate presigned URL: %v", err)
+	}
+	return presignedUrl.URL, nil
+}
+
+func getAssetPath(mediaType string) string {
+	return uuid.New().String() + ".mp4"
 }
